@@ -1,0 +1,594 @@
+================================================================================
+                     ECOSPHERE (BIOSIGHT) DATABASE SCHEMA
+================================================================================
+
+ Project        : EcoSphere / BioSight
+ Platform       : Supabase (PostgreSQL) - PostgREST API + Supabase Storage
+ Project ref    : ukltxiozqwwkwcvcyebu
+ Scope          : public schema (23 tables) + auth.users + 3 storage buckets
+ Document date  : November 16, 2026
+
+ SOURCE OF TRUTH
+   /supabase/species_academy.sql     DDL, RLS policies, updated_at trigger
+   /supabase/community_events.sql    DDL, RLS policies, validation triggers
+   /supabase/class_chat.sql          DDL, membership helpers, RLS, realtime
+   /supabase/profile_avatars.sql     get_user_avatars() helper
+   /supabase/realtime.sql            tables published to Realtime
+   Live PostgREST introspection     column layout of the older base tables
+
+ READING NOTES
+   - Column types for the tables defined in the SQL files are authoritative.
+     Types for the older base tables are inferred from live API responses,
+     because those tables have no migration files in this repository.
+   - Row Level Security is enabled across the application tables.
+   - auth.users is the Supabase-managed authentication table. Application
+     tables store the auth user UUID directly; profiles.id holds the same UUID.
+   - "FK ->" means a foreign key enforced by the database. "logical" means the
+     value refers to another row but no constraint is declared.
+
+================================================================================
+ CONTENTS
+================================================================================
+   1. Identity and User Profile
+   2. Sightings and Community Feed
+   3. Education Content (Global Learning Modules)
+   4. Classroom (Educator-Managed Classes)
+   5. Community Events
+   6. Species Academy
+   7. Reference, Admin and System Tables
+   8. Relationship Map (Textual ERD)
+   9. Foreign Key Summary
+  10. Row Level Security, Roles and Helper Functions
+  11. Triggers
+  12. Realtime Publication
+  13. Storage Buckets
+  14. Table Inventory
+  15. Design Notes and Known Irregularities
+
+================================================================================
+ 1. IDENTITY AND USER PROFILE
+================================================================================
+
+ 1.1  profiles
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK, FK -> auth.users(id)
+   full_name             text            Display name
+   email                 text            Login email
+   role                  text            Nullable; effective role is read from
+                                         auth.users.raw_user_meta_data.role
+
+================================================================================
+ 2. SIGHTINGS AND COMMUNITY FEED
+================================================================================
+ The sightings table stores both wildlife reports and community posts.
+ A community post is a sightings row whose species_name equals the
+ COMMUNITY_POST_MARKER constant (see src/utils/community.js).
+
+ 2.1  sightings
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   sighting_id           integer         PK, auto-increment (no "id" column)
+   user_id               uuid            FK -> auth.users(id); author
+   species_id            uuid            Nullable; no FK to species
+   image_url             text            Public URL in the "sightings" bucket
+   gps_latitude          float8          Capture latitude
+   gps_longitude         float8          Capture longitude
+   status                text            Pending | Verified | Rejected
+   created_at            timestamptz     Submission timestamp
+   common_name           text            Species common name (denormalized)
+   scientific_name       text            Species scientific name
+   conservation_status   text            IUCN-style status
+   danger_level          text            Safe | Caution | Dangerous
+   user_name             text            Denormalized author name
+   confidence            numeric         Identification confidence, 0-100
+   danger_status         text
+   description           text            Caption or field notes
+   location              text            Human-readable location
+   species_name          text            Post marker for community posts
+   local_name            text            Filipino local name
+   fun_fact_tagalog      text            Tagalog fun fact
+
+ 2.2  post_likes
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   post_id               integer         FK -> sightings(sighting_id)
+   user_id               uuid            FK -> auth.users(id)
+   created_at            timestamptz
+
+ 2.3  post_comments
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   post_id               integer         FK -> sightings(sighting_id)
+   user_id               uuid            FK -> auth.users(id)
+   user_name             text            Denormalized author name
+   content               text            Comment body
+   created_at            timestamptz
+
+ 2.4  reported_comments
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   comment_id            uuid            FK -> post_comments(id)
+   reporter_id           uuid            FK -> auth.users(id)
+   reason                text            e.g. Spam / Bot
+   status                text            pending | reviewed | dismissed
+   created_at            timestamptz
+
+ 2.5  notifications
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   user_id               uuid            FK -> auth.users(id); recipient
+   actor_name            text            Name shown in the notification
+   type                  text            like | comment | verification | ...
+   message               text            Rendered message text
+   post_id               integer         Logical reference to sightings only
+   is_read               boolean         Read flag
+   created_at            timestamptz
+
+================================================================================
+ 3. EDUCATION CONTENT (GLOBAL LEARNING MODULES)
+================================================================================
+
+ 3.1  modules
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   title                 text            Module title
+   description           text            Short summary
+   icon                  text            Emoji or icon key
+   order                 integer         Display order (quoted identifier)
+   created_at            timestamptz
+
+ 3.2  lessons
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   module_id             uuid            FK -> modules(id)
+   title                 text            Lesson title
+   content               text            Full lesson body (markdown/plain text)
+   category              text            e.g. Education
+   author                text            Author display name
+   status                text            Draft | Published
+   views                 integer         View counter
+   type                  text            lesson | quiz | ...
+   created_at            timestamptz
+
+ 3.3  quizzes
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   lesson_id             uuid            FK -> lessons(id)
+   question              text            Question prompt
+   options               jsonb           Array of answer choices
+   correct_answer        text            Correct option text
+   xp_reward             integer         XP granted on a correct answer
+   created_at            timestamptz
+
+ 3.4  user_progress
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   user_id               uuid            FK -> auth.users(id)
+   lesson_id             uuid            FK -> lessons(id), nullable
+   material_id           uuid            FK -> class_materials(id), nullable
+   is_completed          boolean         Completion flag
+   completed_at          timestamptz
+   high_score            integer         Best score
+   score                 integer         Latest score
+   saved_answers         jsonb           Per-question answers
+   UNIQUE (user_id, material_id)         Target of class-material upserts
+
+================================================================================
+ 4. CLASSROOM (EDUCATOR-MANAGED CLASSES)
+================================================================================
+
+ 4.1  classes
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   name                  text            Class name
+   code                  text            Join code (e.g. LHAE2U)
+   educator_id           uuid            FK -> auth.users(id)
+   created_at            timestamptz
+
+ 4.2  class_enrollments
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   class_id              uuid            FK -> classes(id)
+   user_id               uuid            FK -> auth.users(id); student
+   joined_at             timestamptz
+
+ 4.3  class_modules
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   class_id              uuid            FK -> classes(id)
+   title                 text            Module title
+   description           text            Short summary
+   created_at            timestamptz
+
+ 4.4  class_materials
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   module_id             uuid            FK -> class_modules(id)
+   type                  text            lesson | file | quiz
+   title                 text            Material title
+   content               text            Lesson text, public file URL, or
+                                         JSON { items: [...] } for quizzes
+   created_at            timestamptz
+
+ 4.5  class_chat_messages
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK, default gen_random_uuid()
+   class_id              uuid            FK -> classes(id)
+   sender_id             uuid            FK -> auth.users(id)
+   sender_name           text            Denormalized sender name
+   sender_role           text            CHECK student | educator
+   content               text            Message body
+   created_at            timestamptz
+
+================================================================================
+ 5. COMMUNITY EVENTS
+================================================================================
+
+ 5.1  community_events
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   organizer_id          uuid            FK -> auth.users(id)
+   organizer_name        text            Denormalized organizer name
+   title                 text            Event title
+   description           text            Event details
+   category              text            CHECK Cleanup | Monitoring | Planting
+                                         | Education | Rescue | Other
+   location              text            Venue or area
+   event_start           timestamptz     Start date and time
+   event_end             timestamptz     End date and time
+   capacity              integer         Maximum volunteers
+   created_at            timestamptz
+
+ 5.2  event_volunteers
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   event_id              uuid            FK -> community_events(id)
+   user_id               uuid            FK -> auth.users(id)
+   volunteer_name        text            Denormalized volunteer name
+   created_at            timestamptz
+   UNIQUE (event_id, user_id)            One signup per user per event
+
+================================================================================
+ 6. SPECIES ACADEMY
+================================================================================
+
+ 6.1  species_lessons
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   species_key           text            UNIQUE, e.g. otus-mindorensis
+   common_name           text
+   scientific_name       text
+   local_name            text            Filipino local name
+   conservation_status   text            IUCN-style status
+   danger_level          text            Safe | Caution | Dangerous
+   lesson_title          text
+   subtitle              text            Short teaser
+   overview              text            Introductory paragraph
+   reading_minutes       integer         Estimated reading time
+   sections              jsonb           Array of { heading, body, bullets }
+   how_to_help           jsonb           Array of action strings
+   quiz                  jsonb           Array of { question, options,
+                                         correct_answer, explanation }
+   model                 text            Generating model identifier
+   created_at            timestamptz
+   updated_at            timestamptz     Maintained by trigger
+
+ 6.2  species_lesson_progress
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   user_id               uuid            FK -> auth.users(id)
+   species_lesson_id     uuid            FK -> species_lessons(id)
+   is_completed          boolean         Reached the end of the lesson
+   passed                boolean         Passed the quiz
+   best_score            integer         Best quiz score
+   total_questions       integer         Number of questions in the quiz
+   attempts              integer         Attempt counter
+   last_answers          jsonb           Answers from the latest attempt
+   completed_at          timestamptz
+   created_at            timestamptz
+   updated_at            timestamptz
+   UNIQUE (user_id, species_lesson_id)   One progress row per user per lesson
+
+ 6.3  species_expert_badges
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   user_id               uuid            FK -> auth.users(id)
+   species_lesson_id     uuid            FK -> species_lessons(id)
+   species_name          text            Badge label species
+   badge_name            text            Default 'Species Expert'
+   score                 integer         Score at awarding time
+   awarded_at            timestamptz
+   UNIQUE (user_id, species_lesson_id)   One badge per user per lesson
+
+================================================================================
+ 7. REFERENCE, ADMIN AND SYSTEM TABLES
+================================================================================
+
+ 7.1  species
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   common_name           text
+   local_name            text
+   scientific_name       text
+   family                text            Taxonomic family
+   status                text            Conservation status
+   danger_level          text            Safe | Caution | Dangerous
+   image                 text            Image URL
+   created_at            timestamptz
+   No FK links species to sightings; species data is denormalized per row.
+
+ 7.2  stairway_students
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    uuid            PK
+   full_name             text            Student full name
+   date_of_birth         date
+   date_joined           date
+   status                text            Active | Inactive
+   notes                 text            Free-text remarks
+   app_user_id           uuid            Logical link to an auth user, no FK
+   profile_image_url     text            Avatar URL
+   created_at            timestamptz
+   Legacy roster managed from the admin students page.
+
+ 7.3  system_settings
+--------------------------------------------------------------------------------
+   Column                Type            Key / Notes
+   --------------------  --------------  --------------------------------------
+   id                    integer         PK, always 1 (single-row table)
+   maintenance_mode      boolean         Global maintenance switch
+
+================================================================================
+ 8. RELATIONSHIP MAP (TEXTUAL ERD)
+================================================================================
+
+ auth.users  (Supabase-managed authentication)
+   +-- profiles                         1:1  id
+   +-- sightings                        1:N  user_id
+   |     +-- post_likes                 1:N  post_id
+   |     +-- post_comments              1:N  post_id
+   |     |     +-- reported_comments    1:N  comment_id
+   +-- notifications                    1:N  user_id
+   +-- classes                          1:N  educator_id
+   |     +-- class_enrollments          1:N  class_id
+   |     +-- class_modules              1:N  class_id
+   |     |     +-- class_materials      1:N  module_id
+   |     |     |     +-- user_progress  1:N  material_id
+   |     +-- class_chat_messages        1:N  class_id
+   +-- user_progress                    1:N  user_id
+   +-- community_events                 1:N  organizer_id
+   |     +-- event_volunteers           1:N  event_id
+   +-- species_lesson_progress          1:N  user_id
+   +-- species_expert_badges            1:N  user_id
+
+ modules
+   +-- lessons                          1:N  module_id
+   |     +-- quizzes                    1:N  lesson_id
+   |     +-- user_progress              1:N  lesson_id
+
+ species_lessons
+   +-- species_lesson_progress          1:N  species_lesson_id
+   +-- species_expert_badges            1:N  species_lesson_id
+
+ species
+   (standalone reference catalog; no foreign keys to sightings)
+
+================================================================================
+ 9. FOREIGN KEY SUMMARY
+================================================================================
+   Child table                 Column               References
+   --------------------------  -------------------  ---------------------------
+   profiles                    id                   auth.users(id)
+   sightings                   user_id              auth.users(id)
+   post_likes                  post_id              sightings(sighting_id)
+   post_likes                  user_id              auth.users(id)
+   post_comments               post_id              sightings(sighting_id)
+   post_comments               user_id              auth.users(id)
+   reported_comments           comment_id           post_comments(id)
+   reported_comments           reporter_id          auth.users(id)
+   notifications               user_id              auth.users(id)
+   lessons                     module_id            modules(id)
+   quizzes                     lesson_id            lessons(id)
+   user_progress               user_id              auth.users(id)
+   user_progress               lesson_id            lessons(id)
+   user_progress               material_id          class_materials(id)
+   classes                     educator_id          auth.users(id)
+   class_enrollments           class_id             classes(id)
+   class_enrollments           user_id              auth.users(id)
+   class_modules               class_id             classes(id)
+   class_materials             module_id            class_modules(id)
+   class_chat_messages         class_id             classes(id)
+   class_chat_messages         sender_id            auth.users(id)
+   community_events            organizer_id         auth.users(id)
+   event_volunteers            event_id             community_events(id)
+   event_volunteers            user_id              auth.users(id)
+   species_lesson_progress     user_id              auth.users(id)
+   species_lesson_progress     species_lesson_id    species_lessons(id)
+   species_expert_badges       user_id              auth.users(id)
+   species_expert_badges       species_lesson_id    species_lessons(id)
+
+================================================================================
+10. ROW LEVEL SECURITY, ROLES AND HELPER FUNCTIONS
+================================================================================
+   RLS is enabled across the schema. The policies that exist in the repository
+   cover the Species Academy, Community Events and Class Chat modules. Policies
+   for the older base tables were created in the Supabase dashboard and are not
+   versioned in this project.
+
+   Role model
+     admin      auth.users.raw_user_meta_data.role = 'admin'
+     educator   auth.users.raw_user_meta_data.role = 'educator'
+     student    authenticated user, not admin or educator
+     guest      anon role, read-only access to published content
+
+   Helper functions
+     is_admin_user()                Returns true when the JWT claim
+                                    user_metadata.role equals 'admin'.
+     is_class_member(uuid)          True when auth.uid() is enrolled in the
+                                    given class.
+     is_class_educator(uuid)        True when auth.uid() is the educator of
+                                    the given class.
+     has_passed_species_lesson(uuid) True when the current user passed the
+                                    quiz of the given species lesson; used to
+                                    gate badge awarding.
+     get_user_avatars(uuid[])       SECURITY DEFINER function that returns
+                                    names and avatar URLs for a list of user
+                                    ids by reading auth.users metadata.
+
+   Typical policy intent
+     - anyone may read published lessons, quizzes, species lessons and
+       verified sightings;
+     - authenticated users insert their own sightings, likes, comments and
+       progress rows (user_id = auth.uid());
+     - only class members read class materials and class chat;
+     - only the class educator manages modules and materials;
+     - only admins verify sightings, resolve reported comments and edit
+       global content.
+
+================================================================================
+11. TRIGGERS
+================================================================================
+   prepare_class_chat_message          Normalizes sender name and role before
+                                       a chat message is inserted.
+   prepare_community_event             Normalizes organizer data and validates
+                                       event dates and capacity.
+   prepare_event_volunteer             Normalizes volunteer name on signup.
+   touch_species_academy_updated_at    Sets updated_at on species_lessons and
+                                       species_lesson_progress updates.
+   Capacity check on event_volunteers  Rejects a signup when the event has
+                                       reached its capacity.
+
+================================================================================
+12. REALTIME PUBLICATION
+================================================================================
+   The following tables are published to Supabase Realtime (see realtime.sql)
+   so the UI refreshes without a manual reload:
+
+     sightings                    post_likes
+     post_comments                reported_comments
+     notifications                profiles
+     classes                      class_enrollments
+     class_modules                class_materials
+     class_chat_messages          user_progress
+     modules                      lessons
+     quizzes                      community_events
+     event_volunteers             species_lessons
+     species_lesson_progress      species_expert_badges
+     system_settings              stairway_students
+
+================================================================================
+13. STORAGE BUCKETS
+================================================================================
+   Bucket / path            Contents                        Referenced by
+   -----------------------  ------------------------------  ------------------
+   sightings                Sighting and post photos        sightings.image_url
+   class_materials          Educator file uploads           class_materials
+                                                            .content
+   avatars/<userId>/...     Profile photos                  get_user_avatars()
+
+   Note: "student_profiles" is a Storage bucket, not a database table.
+
+================================================================================
+14. TABLE INVENTORY
+================================================================================
+    1  profiles                    Identity and user profile
+    2  sightings                   Wildlife reports and community posts
+    3  post_likes                  Likes on posts
+    4  post_comments               Comments on posts
+    5  reported_comments           Moderation reports for comments
+    6  notifications               In-app notifications
+    7  modules                     Global learning modules
+    8  lessons                     Lessons inside modules
+    9  quizzes                     Quiz items for lessons
+   10  user_progress               Lesson and material progress
+   11  classes                     Educator-managed classes
+   12  class_enrollments           Student membership per class
+   13  class_modules               Modules inside a class
+   14  class_materials             Lessons, files and quizzes per module
+   15  class_chat_messages         Class group chat
+   16  community_events            Cleanup, planting and monitoring events
+   17  event_volunteers            Event signups
+   18  species_lessons             Species Academy lesson content
+   19  species_lesson_progress     Per-user Species Academy progress
+   20  species_expert_badges       Species Expert badges
+   21  species                     Reference catalog of species
+   22  stairway_students           Legacy student roster
+   23  system_settings             Global application settings
+
+================================================================================
+15. DESIGN NOTES AND KNOWN IRREGULARITIES
+================================================================================
+   1. sightings uses sighting_id as its primary key. There is no id column,
+      although some client code defensively checks for both names.
+
+   2. sightings.species_id is nullable and is not declared as a foreign key to
+      species. Species attributes are copied onto each sighting row, so the
+      table is intentionally denormalized for fast reads and offline capture.
+
+   3. The sightings table doubles as the social feed. Community posts are rows
+      whose species_name column equals the COMMUNITY_POST_MARKER constant.
+
+   4. User identity is split between auth.users (credentials and role metadata)
+      and profiles (display data). profiles.id mirrors auth.users.id, so joins
+      on the raw UUID are used instead of PostgREST relationship embeds.
+
+   5. profiles.role exists but is usually null; authorization reads the role
+      from auth.users.raw_user_meta_data.role through is_admin_user().
+
+   6. user_progress serves two learning paths at once: global lessons use
+      lesson_id, class materials use material_id. The unique constraint on
+      (user_id, material_id) is the target of class-material upserts.
+
+   7. class_materials.content is a plain text column that stores lesson text,
+      a public file URL, or a JSON string depending on the type column.
+
+   8. The base tables are not reproducible from this repository alone, because
+      only the five SQL scripts listed at the top of this document are
+      versioned. A full schema dump can be produced with:
+      supabase db dump -f supabase/schema.sql
+
+================================================================================
+                              END OF DOCUMENT
+================================================================================

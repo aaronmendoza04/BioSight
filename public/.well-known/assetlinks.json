@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.ecosphere_302abp823_aaronmendoza04s_projects.twa",
+        "sha256_cert_fingerprints": ["F2:1A:CB:9B:0B:57:84:D7:5E:1D:1F:E9:CE:88:EB:5A:33:57:BF:AB:5F:E6:43:43:6C:86:75:AD:B9:49:5C:32"]
+      }
+    }]

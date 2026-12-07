@@ -1,0 +1,21 @@
+# Local build output — Vercel builds from source
+.next
+out
+
+# Native Android project and generated assets
+android
+
+# Dependencies (reinstalled by Vercel)
+node_modules
+
+# Local secrets / env files — configure these in the Vercel dashboard
+.env
+.env.*
+!.env.example
+
+# Misc
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store

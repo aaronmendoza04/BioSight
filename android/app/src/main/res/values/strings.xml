@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BioSight</string>
+    <string name="title_activity_main">BioSight</string>
+    <string name="package_name">com.biosight.app</string>
+    <string name="custom_url_scheme">com.biosight.app</string>
+</resources>
